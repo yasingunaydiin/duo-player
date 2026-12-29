@@ -53,6 +53,10 @@ target_compile_options(Duo PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(Duo PRIVATE core PkgConfig::SDL)
 
 file(GLOB RES RELATIVE ${CMAKE_SOURCE_DIR} CONFIGURE_DEPENDS assets/*.ttf)
+if(EXISTS ${CMAKE_SOURCE_DIR}/mac/icon.icns)
+    list(APPEND RES mac/icon.icns)
+    set_target_properties(Duo PROPERTIES MACOSX_BUNDLE_ICON_FILE icon.icns)
+endif()
 target_sources(Duo PRIVATE ${RES})
 set_source_files_properties(${RES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 set_target_properties(Duo PROPERTIES
