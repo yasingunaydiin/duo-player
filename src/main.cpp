@@ -383,6 +383,10 @@ struct App {
     void openSystemFolder() {
         std::error_code ec;
         fs::create_directories(systemDir, ec);
+#ifdef _WIN32
+        if (SDL_OpenURL(fs::path(systemDir).make_preferred().string().c_str())) message = "Put the files in " + systemDir;
+        return;
+#endif
         std::string url = "file://";
         char hex[4];
         for (unsigned char c : systemDir)
@@ -1166,7 +1170,7 @@ int main(int argc, char** argv) {
     App app;
     hostInit(); // a problem here is shown when a game is started
     std::string base = hostFolder();
-    // Development options: --size WxH, --games DIR, --system DIR, --free-bios, --drop FILE, --rom N, --display NAME, --layout N, --menu, --shot FILE --after MS,
+    // Development options: --hidden, --size WxH, --games DIR, --system DIR, --free-bios, --drop FILE, --rom N, --display NAME, --layout N, --menu, --shot FILE --after MS,
     // --nav KEYS (library input after the splash, one per 200 ms: U D L R O=ok B=back X=details M=menu Y=move,
     // anything else waits),
     // --film DIR --film-at MS (saves 24 frames, 33 ms apart, to check transitions),
@@ -1180,7 +1184,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> drops;
     std::string display;
     int after = 1500, autoRom = -1, winW = (int)UI::NORMAL, winH = UI::H;
-    bool autoMenu = false;
+    bool autoMenu = false, hidden = false;
     app.gamesDir = base + "/games";
     app.systemDir = base + "/system";
     app.loadSettings();
@@ -1188,6 +1192,7 @@ int main(int argc, char** argv) {
         std::string a = argv[i];
         const char* v = i + 1 < argc ? argv[i + 1] : "";
         if (a == "--menu") autoMenu = true;
+        else if (a == "--hidden") hidden = true;
         else if (a == "--nav") { navKeys = v; i++; }
         else if (a == "--system") { app.systemDir = v; app.loadSettings(); i++; }
         else if (a == "--free-bios") app.useFiles = false;
@@ -1231,9 +1236,10 @@ int main(int argc, char** argv) {
     for (int i = 0; !display.empty() && i < SDL_GetNumVideoDisplays(); i++)
         if (const char* n = SDL_GetDisplayName(i); n && strstr(n, display.c_str())) screen = i;
     app.win = SDL_CreateWindow("Duo", SDL_WINDOWPOS_CENTERED_DISPLAY(screen), SDL_WINDOWPOS_CENTERED_DISPLAY(screen), winW, winH,
-                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (hidden ? SDL_WINDOW_HIDDEN : 0));
     if (!app.win) return fail("Couldn't open a window.");
     app.ren = SDL_CreateRenderer(app.win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC | SDL_RENDERER_TARGETTEXTURE);
+    if (!app.ren) app.ren = SDL_CreateRenderer(app.win, -1, SDL_RENDERER_TARGETTEXTURE); // without a graphics card
     if (!app.ren) return fail("Couldn't start graphics.");
     SDL_RenderSetLogicalSize(app.ren, (int)UI::W, UI::H);
     if (!app.ui.init(app.ren, hostAssets())) return fail("Couldn't load the fonts.");
@@ -1327,4 +1333,5 @@ int main(int argc, char** argv) {
     SDL_DestroyWindow(app.win);
     SDL_Quit();
     hostExit();
+    return 0;
 }

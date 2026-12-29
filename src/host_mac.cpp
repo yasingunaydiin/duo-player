@@ -1,4 +1,5 @@
 #include "host.h"
+#include "folder.h"
 #include <cstdio>
 #include <SDL.h>
 #include <cstdlib>
@@ -19,7 +20,7 @@ bool hostUser(std::string& name, std::vector<unsigned char>& picture) { // only 
 bool hostLowMemory() { return getenv("DUO_LOW_MEMORY"); } // to see the Switch's message
 std::string hostFolder() {
     const char* home = getenv("HOME");
-    return std::string(home ? home : ".") + "/ds-switch-app";
+    return std::string(home ? home : ".") + MAC_FOLDER;
 }
 std::string hostAssets() {
     char* bp = SDL_GetBasePath(); // Contents/Resources inside a .app bundle

@@ -1,7 +1,21 @@
 # Duo
 
-A small app for playing your own DS games: pick a game, play it. Runs on macOS and as Switch homebrew.
+A small app for playing your own DS games: pick a game, play it. Runs on Mac, Windows and as Switch homebrew.
 Emulation is by [melonDS](https://github.com/melonDS-emu/melonDS) (commit 068ef39, in `third_party/`).
+
+## Download
+
+Get the newest version from the [releases page](https://github.com/yasingunaydiin/duo-player/releases/latest).
+
+- **Mac** (macOS 11 or later, Apple and Intel): unzip `Duo-mac.zip` and open Duo. It isn't registered with Apple, so the first
+  time macOS stops it: go to System Settings > Privacy & Security and click Open Anyway. Games and system files go in the
+  `Duo` folder in your home folder.
+- **Windows** (64-bit, Windows 10 version 1903 or later): unzip `Duo-windows.zip` somewhere you like and open `Duo.exe`. If Windows
+  shows a warning, click More info > Run anyway. Games and system files go in the folders next to `Duo.exe`.
+- **Switch** (one that runs homebrew): unzip `Duo-switch.zip` onto the SD card, so you get `switch/duo/duo.nro`. Games and system
+  files go in the folders next to it. Start the Homebrew Menu by holding R while opening a game.
+
+## Features
 
 - **Games:** drop `.nds` files on the window, or put them in `games/`. Saves are `.sav` files next to them.
 - **Box art (optional):** `games/<same name as the .nds>.png` or `.jpg`, or select a game and drop the picture on the window.
@@ -35,7 +49,7 @@ which is less compatible. If a game changes the firmware, the untouched dump is 
 | Touch | Mouse | |
 | Menu | Esc | ZL and ZR together |
 
-In the library, S (controller: X) shows details. Tab changes the screen layout, Cmd+F is full screen.
+In the library, S (controller: X) shows details. Tab changes the screen layout, F11 (or Cmd+F on a Mac) is full screen.
 
 The pause menu has four save state slots per game, stored as `games/<game>.state1` to `.state4` (about 20 MB each).
 They depend on the exact game file and may stop loading after a melonDS update, so keep using in-game saves too.
@@ -46,6 +60,9 @@ After cloning, get melonDS with `git submodule update --init`. Then, on a Mac:
 
     brew install cmake ninja pkgconf sdl2-compat sdl2_ttf
     cmake -S . -B build -G Ninja && cmake --build build --target Duo
+
+The ready-made downloads are made on a Mac with `tools/release-mac.sh`, `tools/release-windows.sh` (needs `brew install mingw-w64`)
+and `tools/release-switch.sh`.
 
 Checks: `cmake --build build --target emutest && ./build/emutest some-game.nds`
 

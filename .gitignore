@@ -10,6 +10,7 @@ firmware*.bin
 # Made by building
 /build/
 /build-switch/
+/build-release/
 *.app
 *.nro
 .DS_Store

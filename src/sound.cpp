@@ -48,6 +48,7 @@ bool soundOpen() {
         device = 0;
     }
     if (device) return true;
+    if (!ON_SWITCH && !SDL_GetNumAudioDevices(0)) return false; // Windows would keep trying for seconds
     SDL_AudioSpec want{};
     want.freq = SOUND_RATE;
     want.format = AUDIO_S16SYS;
