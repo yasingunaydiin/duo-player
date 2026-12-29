@@ -112,7 +112,7 @@ struct App {
         games = scanLibrary(gamesDir);
         applyOrder();
         covers.resize(games.size());
-        arranging = false;
+        arranging = editing = false;
         for (size_t i = 0; i < games.size(); i++)
             if (games[i].path == select) sel = (int)i;
         sel = std::clamp(sel, 0, std::max(0, (int)games.size() - 1));
@@ -195,10 +195,11 @@ struct App {
         double t;
         for (std::string name; f >> t && std::getline(f >> std::ws, name);) played[name] = t;
     }
-    void savePlayed() {
-        if (played.empty()) return;
+    bool savePlayed(bool always = false) {
+        if (played.empty() && !always) return true;
         std::ofstream f(playedPath());
         for (auto& p : played) f << (long long)p.second << " " << p.first << "\n";
+        return (bool)f.flush();
     }
     std::string playTime() const {
         auto it = played.find(orderName(games[sel]));
@@ -225,6 +226,38 @@ struct App {
         const SDL_FRect r = cardRect(i);
         shift = r.x + r.w / 2 - UI::W / 2;
         sel = i;
+    }
+
+    // --- Changing the play time by hand, from the details window ---
+    bool editing = false;
+    int editField = 0, edited[2] = {}, editRun = 0; // hours and minutes; how long a direction has been held
+    Uint32 editedAt = 0;
+    static SDL_FRect editRect(int i) { return {middle() + (i ? 660.f : 460.f), 308, 160, 72}; }
+    static SDL_FRect editButton(int i) { return {middle() + (i ? 652.f : 448.f), 448, 180, 56}; } // Cancel, Save
+    void editTime() {
+        auto it = played.find(orderName(games[sel]));
+        const long long m = it == played.end() ? 0 : (long long)it->second / 60;
+        edited[0] = (int)std::min(m / 60, 9999LL);
+        edited[1] = (int)(m % 60);
+        editField = editRun = 0;
+        editing = true;
+    }
+    void editBy(int dir) { // goes faster while held
+        editRun = ticks() - editedAt < 160 ? editRun + 1 : 0;
+        editedAt = ticks();
+        const int size = editField ? 60 : 10000, step = editRun < 10 ? 1 : editField ? 5 : editRun < 40 ? 10 : 100;
+        edited[editField] = ((edited[editField] + dir * step) % size + size) % size;
+    }
+    void endEdit(bool save) {
+        editing = false;
+        if (!save) return;
+        const std::string name = orderName(games[sel]);
+        const long long m = edited[0] * 60LL + edited[1];
+        auto it = played.find(name);
+        if ((it == played.end() ? 0 : (long long)it->second / 60) == m) return; // unchanged: keep the seconds
+        if (m) played[name] = m * 60.;
+        else played.erase(name);
+        if (!savePlayed(true)) message = "The play time couldn't be saved.";
     }
 
     // --- Moving a game: it trades places with its neighbours ---
@@ -254,7 +287,7 @@ struct App {
     }
     void putDown(bool keep) {
         while (!keep && sel != from) swapWith(sel + (from > sel ? 1 : -1));
-        arranging = false;
+        arranging = editing = false;
         play(SND_DROP);
         if (keep && sel != from) saveOrder();
     }
@@ -358,7 +391,7 @@ struct App {
     // Does something and plays the fitting sound if it changed anything and didn't play its own.
     template <class F> void act(bool moving, F f) {
         auto state = [this] {
-            return std::make_tuple(sel, arranging, settings, details, menuSel, slotSel, yes, menu, message, layout, useFiles, directBoot, wideMonitor, page);
+            return std::make_tuple(sel, arranging, settings, details, menuSel, slotSel, yes, menu, message, layout, useFiles, directBoot, wideMonitor, page, editing, editField, edited[0], edited[1]);
         };
         const bool wall = !emu && !settings && !details && message.empty();
         auto before = state();
@@ -632,8 +665,16 @@ struct App {
             else if (n == N_BACK || n == N_MENU) closePage();
             return;
         }
+        if (editing) {
+            if (n == N_LEFT || n == N_RIGHT) editField = !editField;
+            else if (n == N_UP || n == N_DOWN) editBy(n == N_UP ? 1 : -1);
+            else if (n == N_OK) endEdit(true);
+            else if (n == N_BACK || n == N_MENU) endEdit(false);
+            return;
+        }
         if (details) {
-            if ((n == N_OK || n == N_RIGHT) && pages() > 1) page = (page + 1) % pages();
+            if (n == N_MOVE) editTime();
+            else if ((n == N_OK || n == N_RIGHT) && pages() > 1) page = (page + 1) % pages();
             else if (n == N_LEFT && pages() > 1) page = (page + pages() - 1) % pages();
             else if (n == N_BACK || n == N_MENU || n == N_DETAILS) closePage();
             return;
@@ -658,6 +699,7 @@ struct App {
         if (emu || splashStart || confirm) nav(N_MENU);
         else act(false, [this] {
             if (!message.empty()) message.clear();
+            else if (editing) endEdit(false);
             else if (arranging) putDown(false);
             else if (settings) closePage();
             else openSettings();
@@ -796,6 +838,17 @@ struct App {
             return;
         }
         if (!message.empty()) { message.clear(); return; }
+        if (editing) { // tap above or below a number to change it
+            for (int i = 0; i < 2; i++) {
+                if (inside(editButton(i), x, y)) { endEdit(i); return; }
+                const SDL_FRect r = editRect(i);
+                if (x < r.x || x >= r.x + r.w || y < r.y - 40 || y >= r.y + r.h + 40) continue;
+                editField = i;
+                if (y < r.y) editBy(1);
+                else if (y >= r.y + r.h) editBy(-1);
+            }
+            return;
+        }
         if (arranging) { // tap beside the game to move it that way, and the game itself to put it down
             const SDL_FRect r = cardRect(sel);
             if (inside(r, x, y)) putDown(true);
@@ -1001,14 +1054,34 @@ struct App {
         ui.frame({pic.x - 8, pic.y - 8, pic.w + 16, pic.h + 16}, DARK, GOLD);
         if (t) ui.image(t, pic);
         float fy = pic.y + pic.h + 24;
-        auto fact = [&](const std::string& s) { if (!s.empty()) { ui.text(s, UI::BODY, px + 148, fy, FAINT, 300, true); fy += 36; } };
+        auto fact = [&](const std::string& s) { if (!s.empty()) { ui.text(s, UI::BODY, px + 148, fy, FAINT, 340, true); fy += 36; } };
         fact(about.publisher);
         fact(about.released.empty() ? "" : "Released: " + about.released);
         fact(about.players.empty() ? "" : "Players: " + about.players);
         fact(playTime());
         Hints h{{hasPad() ? "B" : "Z", "Back"}};
         if (pages() > 1) h.insert(h.begin(), {hasPad() ? "A" : "Enter", "Next page " + std::to_string(page + 1) + "/" + std::to_string(pages())});
-        drawHints(h);
+        h.insert(h.begin(), {hasPad() ? "Y" : "A", "Change play time"});
+        if (!editing) drawHints(h);
+    }
+    void drawEdit() {
+        static const std::vector<const char*> up = {"...#...", "..###..", ".#####.", "#######"}, down(up.rbegin(), up.rend());
+        const float m = middle();
+        ui.dim();
+        ui.frame({m + 388, 176, 504, 360}, PANEL, EDGE);
+        ui.text("Play time", UI::TITLE, UI::W / 2, 200, CREAM, 0, true);
+        for (int i = 0; i < 2; i++) {
+            const SDL_FRect r = editRect(i), b = editButton(i);
+            const bool on = i == editField;
+            ui.frame(r, on ? EDGE : DARK, on ? GOLD : EDGE);
+            ui.text(std::to_string(edited[i]), UI::TITLE, r.x + 56, r.y + 36 - ui.textHeight(UI::TITLE) / 2, CREAM, 0, true);
+            ui.text(i ? "min." : "hr.", UI::BODY, r.x + 104, r.y + 36 - ui.textHeight(UI::BODY) / 2, on ? CREAM : FAINT);
+            ui.sprite(up, r.x + r.w / 2 - 14, r.y - 32, 4, on ? GOLD : EDGE);
+            ui.sprite(down, r.x + r.w / 2 - 14, r.y + r.h + 16, 4, on ? GOLD : EDGE);
+            ui.frame(b, PANEL2, EDGE);
+            ui.text(i ? "Save" : "Cancel", UI::BODY, b.x + b.w / 2, b.y + 28 - ui.textHeight(UI::BODY) / 2, i ? GOLD : CREAM, 0, true);
+        }
+        drawHints({{hasPad() ? "A" : "Enter", "Save"}, {hasPad() ? "B" : "Z", "Cancel"}});
     }
 
     void updateScreens() {
@@ -1119,7 +1192,7 @@ struct App {
         else {
             ui.scene();
             if (settings) drawSettings();
-            else if (details) drawDetails();
+            else if (details) { drawDetails(); if (editing) drawEdit(); }
             else drawLibrary(dt);
         }
         if (launching) {

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
-project(Duo VERSION 1.0.0 LANGUAGES C CXX)
+project(Duo VERSION 1.1.0 LANGUAGES C CXX)
 
 set(DUO_OUT ${CMAKE_SOURCE_DIR} CACHE PATH "Where Duo.app or duo.nro is put")
 if(NOT CMAKE_BUILD_TYPE)

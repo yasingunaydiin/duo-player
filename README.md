@@ -22,7 +22,7 @@ Get the newest version from the [releases page](https://github.com/yasingunaydii
 - **Launch sound (optional):** a short chime plays when Duo opens. Put your own `launch.wav` in `system/` to replace it.
 - **Menu sounds (optional):** `open`, `move`, `select`, `leave`, `start`, `browse`, `pick`, `carry` and `drop` (`.wav`) in `system/sounds/`. Without them you hear simple built-in ones.
 - **Order of the games:** press Y (A on a keyboard), move the game with the arrows, then Y again to place it or B (Z) to put it back. Saved in `system/order.txt`; new games go at the end.
-- **Game details (optional):** next to `game.nds`, `game.txt` holds the text for the details window: lines `Released:`, `Players:` and `Publisher:` if you like, an empty line, then the description. `game.title.png` is its picture. Duo keeps the play time itself, in `system/playtime.txt`.
+- **Game details (optional):** next to `game.nds`, `game.txt` holds the text for the details window: lines `Released:`, `Players:` and `Publisher:` if you like, an empty line, then the description. `game.title.png` is its picture. Duo keeps the play time itself, in `system/playtime.txt`; to change it, press A (controller: Y) in the details window.
 
 ## First-time setup: DS system files
 
