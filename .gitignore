@@ -1,0 +1,15 @@
+# Your own games, saves, system files, sounds and pictures never go online
+/games/
+/system/
+/For Switch/
+*.nds
+*.sav
+*.dsv
+bios*.bin
+firmware*.bin
+# Made by building
+/build/
+/build-switch/
+*.app
+*.nro
+.DS_Store

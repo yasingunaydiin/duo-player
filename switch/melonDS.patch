@@ -1,0 +1,460 @@
+diff --color -ru a/src/ARMJIT_A64/ARMJIT_Compiler.cpp b/src/ARMJIT_A64/ARMJIT_Compiler.cpp
+--- a/src/ARMJIT_A64/ARMJIT_Compiler.cpp	2026-12-28 19:43:00
++++ b/src/ARMJIT_A64/ARMJIT_Compiler.cpp	2026-12-28 19:43:00
+@@ -30,6 +30,10 @@
+ 
+ extern "C" void ARM_Ret();
+ 
++#ifdef __SWITCH__
++extern "C" melonDS::u8 *DuoJitWrite, *DuoJitRun;
++#endif
++
+ namespace melonDS
+ {
+ 
+@@ -209,41 +213,9 @@
+ Compiler::Compiler(melonDS::NDS& nds) : Arm64Gen::ARM64XEmitter(), NDS(nds)
+ {
+ #ifdef __SWITCH__
+-    JitRWBase = aligned_alloc(0x1000, JitMemSize);
+-
+-    JitRXStart = (u8*)&__start__ - JitMemSize - 0x1000;
+-    virtmemLock();
+-    JitRWStart = virtmemFindAslr(JitMemSize, 0x1000);
+-    MemoryInfo info = {0};
+-    u32 pageInfo = {0};
+-    int i = 0;
+-    while (JitRXStart != NULL)
+-    {
+-        svcQueryMemory(&info, &pageInfo, (u64)JitRXStart);
+-        if (info.type != MemType_Unmapped)
+-            JitRXStart = (void*)((u8*)info.addr - JitMemSize - 0x1000);
+-        else
+-            break;
+-        if (i++ > 8)
+-        {
+-            Log(LogLevel::Error, "couldn't find unmapped place for jit memory\n");
+-            JitRXStart = NULL;
+-        }
+-    }
+-
+-    assert(JitRXStart != NULL);
+-
+-    bool succeded = R_SUCCEEDED(svcMapProcessCodeMemory(envGetOwnProcessHandle(), (u64)JitRXStart, (u64)JitRWBase, JitMemSize));
+-    assert(succeded);
+-    succeded = R_SUCCEEDED(svcSetProcessMemoryPermission(envGetOwnProcessHandle(), (u64)JitRXStart, JitMemSize, Perm_Rx));
+-    assert(succeded);
+-    succeded = R_SUCCEEDED(svcMapProcessMemory(JitRWStart, envGetOwnProcessHandle(), (u64)JitRXStart, JitMemSize));
+-    assert(succeded);
+-
+-    virtmemUnlock();
+-
+-    SetCodeBase((u8*)JitRWStart, (u8*)JitRXStart);
+-    JitMemMainSize = JitMemSize;
++    // the same memory mapped twice: once writable, once executable
++    SetCodeBase(DuoJitWrite, DuoJitRun);
++    JitMemMainSize = ARMJIT_Global::CodeMemorySliceSize;
+ #else
+     ARMJIT_Global::Init();
+ 
+@@ -452,16 +424,6 @@
+ 
+ Compiler::~Compiler()
+ {
+-#ifdef __SWITCH__
+-    if (JitRWStart != NULL)
+-    {
+-        bool succeded = R_SUCCEEDED(svcUnmapProcessMemory(JitRWStart, envGetOwnProcessHandle(), (u64)JitRXStart, JitMemSize));
+-        assert(succeded);
+-        succeded = R_SUCCEEDED(svcUnmapProcessCodeMemory(envGetOwnProcessHandle(), (u64)JitRXStart, (u64)JitRWBase, JitMemSize));
+-        assert(succeded);
+-        free(JitRWBase);
+-    }
+-#endif
+ 
+     ARMJIT_Global::FreeCodeMem(CodeMemBase);
+     ARMJIT_Global::DeInit();
+diff --color -ru a/src/ARMJIT_Global.cpp b/src/ARMJIT_Global.cpp
+--- a/src/ARMJIT_Global.cpp	2026-12-28 19:43:00
++++ b/src/ARMJIT_Global.cpp	2026-12-28 19:43:00
+@@ -1,4 +1,16 @@
++#ifdef __SWITCH__
++// Duo reserves the code memory once at startup and keeps it until exit.
+ #include "ARMJIT_Global.h"
++extern "C" melonDS::u8* DuoJitWrite;
++namespace melonDS::ARMJIT_Global
++{
++void Init() {}
++void DeInit() {}
++void* AllocateCodeMem() { return DuoJitWrite; }
++void FreeCodeMem(void*) {}
++}
++#else
++#include "ARMJIT_Global.h"
+ #include "ARMJIT_Memory.h"
+ 
+ #ifdef _WIN32
+@@ -122,3 +134,4 @@
+ }
+ 
+ }
++#endif
+diff --color -ru a/src/ARMJIT_Memory.cpp b/src/ARMJIT_Memory.cpp
+--- a/src/ARMJIT_Memory.cpp	2026-12-28 19:43:00
++++ b/src/ARMJIT_Memory.cpp	2026-12-28 19:43:00
+@@ -116,48 +116,6 @@
+ #endif
+ 
+ #if defined(__SWITCH__)
+-// with LTO the symbols seem to be not properly overriden
+-// if they're somewhere else
+-
+-void HandleFault(u64 pc, u64 lr, u64 fp, u64 faultAddr, u32 desc);
+-
+-extern "C"
+-{
+-
+-void ARM_RestoreContext(u64* registers) __attribute__((noreturn));
+-
+-extern char __start__;
+-extern char __rodata_start;
+-
+-alignas(16) u8 __nx_exception_stack[0x8000];
+-u64 __nx_exception_stack_size = 0x8000;
+-
+-void __libnx_exception_handler(ThreadExceptionDump* ctx)
+-{
+-    ARMJIT_Memory::FaultDescription desc;
+-    u8* curArea = (u8*)(NDS::CurCPU == 0 ? ARMJIT_Memory::FastMem9Start : ARMJIT_Memory::FastMem7Start);
+-    desc.EmulatedFaultAddr = (u8*)ctx->far.x - curArea;
+-    desc.FaultPC = (u8*)ctx->pc.x;
+-
+-    u64 integerRegisters[33];
+-    memcpy(integerRegisters, &ctx->cpu_gprs[0].x, 8*29);
+-    integerRegisters[29] = ctx->fp.x;
+-    integerRegisters[30] = ctx->lr.x;
+-    integerRegisters[31] = ctx->sp.x;
+-    integerRegisters[32] = ctx->pc.x;
+-
+-    if (Melon::FaultHandler(desc))
+-    {
+-        integerRegisters[32] = (u64)desc.FaultPC;
+-
+-        ARM_RestoreContext(integerRegisters);
+-    }
+-
+-    HandleFault(ctx->pc.x, ctx->lr.x, ctx->fp.x, ctx->far.x, ctx->error_desc);
+-}
+-
+-}
+-
+ #elif defined(_WIN32)
+ 
+ static LPVOID ExceptionHandlerHandle = nullptr;
+@@ -289,9 +247,7 @@
+ 
+     u8* dst = (u8*)(num == 0 ? FastMem9Start : FastMem7Start) + addr;
+ #ifdef __SWITCH__
+-    Result r = (svcMapProcessMemory(dst, envGetOwnProcessHandle(),
+-        (u64)(MemoryBaseCodeMem + offset), size));
+-    return R_SUCCEEDED(r);
++    return false;
+ #elif defined(_WIN32)
+     uintptr_t uintptrDst = reinterpret_cast<uintptr_t>(dst);
+     for (auto it = VirtmemPlaceholders.begin(); it != VirtmemPlaceholders.end(); it++)
+@@ -347,9 +303,7 @@
+ 
+     u8* dst = (u8*)(num == 0 ? FastMem9Start : FastMem7Start) + addr;
+ #ifdef __SWITCH__
+-    Result r = svcUnmapProcessMemory(dst, envGetOwnProcessHandle(),
+-        (u64)(MemoryBaseCodeMem + offset), size);
+-    return R_SUCCEEDED(r);
++    return false;
+ #elif defined(_WIN32)
+     if (!UnmapViewOfFileEx(dst, MEM_PRESERVE_PLACEHOLDER))
+     {
+@@ -457,15 +411,6 @@
+                 offset += PageSize;
+             }
+ 
+-#ifdef __SWITCH__
+-            if (status == memstate_MappedRW)
+-            {
+-                u32 segmentSize = offset - segmentOffset;
+-                Log(LogLevel::Debug, "unmapping %x %x %x %x\n", Addr + segmentOffset, Num, segmentOffset + LocalOffset + OffsetsPerRegion[region], segmentSize);
+-                bool success = memory.UnmapFromRange(Addr + segmentOffset, Num, segmentOffset + LocalOffset + OffsetsPerRegion[region], segmentSize);
+-                assert(success);
+-            }
+-#endif
+         }
+     }
+ 
+@@ -743,7 +688,7 @@
+ 
+ bool ARMJIT_Memory::IsFastMemSupported()
+ {
+-#if defined(__APPLE__) || defined(__OpenBSD__)
++#if defined(__SWITCH__) || defined(__APPLE__) || defined(__OpenBSD__)
+     return false;
+ #else
+     static bool initialised = false;
+@@ -769,7 +714,8 @@
+ 
+ void ARMJIT_Memory::RegisterFaultHandler()
+ {
+-#ifdef _WIN32
++#ifdef __SWITCH__
++#elif defined(_WIN32)
+     ExceptionHandlerHandle = AddVectoredExceptionHandler(1, ExceptionHandler);
+ 
+     KernelBaseDll = LoadLibrary("KernelBase.dll");
+@@ -798,7 +744,8 @@
+ 
+ void ARMJIT_Memory::UnregisterFaultHandler()
+ {
+-#ifdef _WIN32
++#ifdef __SWITCH__
++#elif defined(_WIN32)
+     if (ExceptionHandlerHandle)
+     {
+         RemoveVectoredExceptionHandler(ExceptionHandlerHandle);
+@@ -846,27 +793,7 @@
+     ARMJIT_Global::Init();
+ #if defined(__SWITCH__)
+     MemoryBase = (u8*)aligned_alloc(0x1000, MemoryTotalSize);
+-    virtmemLock();
+-    MemoryBaseCodeMem = (u8*)virtmemFindCodeMemory(MemoryTotalSize, 0x1000);
+-
+-    bool succeded = R_SUCCEEDED(svcMapProcessCodeMemory(envGetOwnProcessHandle(), (u64)MemoryBaseCodeMem,
+-        (u64)MemoryBase, MemoryTotalSize));
+-    assert(succeded);
+-    succeded = R_SUCCEEDED(svcSetProcessMemoryPermission(envGetOwnProcessHandle(), (u64)MemoryBaseCodeMem,
+-        MemoryTotalSize, Perm_Rw));
+-    assert(succeded);
+-
+-    // 8 GB of address space, just don't ask...
+-    FastMem9Start = virtmemFindAslr(AddrSpaceSize, 0x1000);
+-    assert(FastMem9Start);
+-    FastMem7Start = virtmemFindAslr(AddrSpaceSize, 0x1000);
+-    assert(FastMem7Start);
+-
+-    FastMem9Reservation = virtmemAddReservation(FastMem9Start, AddrSpaceSize);
+-    FastMem7Reservation = virtmemAddReservation(FastMem7Start, AddrSpaceSize);
+-    virtmemUnlock();
+-
+-    u8* basePtr = MemoryBaseCodeMem;
++    memset(MemoryBase, 0, MemoryTotalSize);
+ #elif defined(_WIN32)
+     if (virtualAlloc2Ptr)
+     {
+@@ -923,25 +850,17 @@
+ 
+     mmap(MemoryBase, MemoryTotalSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, MemoryFile, 0);
+ #endif
++#if defined(__SWITCH__)
++    FastMem9Start = FastMem7Start = nullptr;
++#else
+     FastMem9Start = MemoryBase+MemoryTotalSize;
+     FastMem7Start = static_cast<u8*>(FastMem9Start)+AddrSpaceSize;
++#endif
+ }
+ 
+ ARMJIT_Memory::~ARMJIT_Memory() noexcept
+ {
+ #if defined(__SWITCH__)
+-    virtmemLock();
+-    if (FastMem9Reservation)
+-        virtmemRemoveReservation(FastMem9Reservation);
+-
+-    if (FastMem7Reservation)
+-        virtmemRemoveReservation(FastMem7Reservation);
+-
+-    FastMem9Reservation = nullptr;
+-    FastMem7Reservation = nullptr;
+-    virtmemUnlock();
+-
+-    svcUnmapProcessCodeMemory(envGetOwnProcessHandle(), (u64)MemoryBaseCodeMem, (u64)MemoryBase, MemoryTotalSize);
+     free(MemoryBase);
+     MemoryBase = nullptr;
+ #elif defined(_WIN32)
+diff --color -ru a/src/GPU3D_Soft.cpp b/src/GPU3D_Soft.cpp
+--- a/src/GPU3D_Soft.cpp	2026-12-28 19:43:00
++++ b/src/GPU3D_Soft.cpp	2026-12-28 19:43:00
+@@ -29,7 +29,19 @@
+ 
+ void RenderThreadFunc();
+ 
++// Set by Duo: the next frame won't be shown. Time spent waiting for the render thread, in microseconds.
++bool DuoSkipNext = false;
++u64 DuoWait3D = 0;
++// Waits until the render thread is done with the 3D data, before that's saved or replaced.
++static std::atomic<int>* DuoProgress = nullptr;
++void DuoFinish3D()
++{
++    u64 start = Platform::GetUSCount();
++    while (DuoProgress && DuoProgress->load(std::memory_order_acquire) < 192 && Platform::GetUSCount() - start < 200000)
++        Platform::Sleep(50);
++}
+ 
++
+ void SoftRenderer3D::StopRenderThread()
+ {
+     if (RenderThreadRunning.load(std::memory_order_relaxed))
+@@ -91,6 +103,7 @@
+ {
+     if (Threaded && Sema_RenderStart)
+     {
++        LinesDone.store(0, std::memory_order_relaxed);
+         Platform::Semaphore_Post(Sema_RenderStart);
+     }
+ }
+@@ -98,6 +111,7 @@
+ SoftRenderer3D::SoftRenderer3D(melonDS::GPU3D& gpu3D, SoftRenderer& parent) noexcept
+     : Renderer3D(gpu3D), Parent(parent)
+ {
++    DuoProgress = &LinesDone;
+     Sema_RenderStart = Platform::Semaphore_Create();
+     Sema_RenderDone = Platform::Semaphore_Create();
+     Sema_ScanlineCount = Platform::Semaphore_Create();
+@@ -110,6 +124,7 @@
+ SoftRenderer3D::~SoftRenderer3D()
+ {
+     StopRenderThread();
++    DuoProgress = nullptr;
+ 
+     Platform::Semaphore_Free(Sema_RenderStart);
+     Platform::Semaphore_Free(Sema_RenderDone);
+@@ -1727,20 +1742,24 @@
+ 
+         if (threaded)
+             // Notify the main thread that we're done with a scanline.
+-            Platform::Semaphore_Post(Sema_ScanlineCount);
++            LinesDone.store(y, std::memory_order_release);
+     }
+ 
+     ScanlineFinalPass(191);
+ 
+     if (threaded)
+         // If this renderer is threaded, notify the main thread that we're done with the frame.
+-        Platform::Semaphore_Post(Sema_ScanlineCount);
++        LinesDone.store(192, std::memory_order_release);
+ }
+ 
+ void SoftRenderer3D::FinishRendering()
+ {
+     if (RenderThreadRunning.load(std::memory_order_relaxed) && !GPU3D.AbortFrame)
++    {
++        u64 start = Platform::GetUSCount();
+         Platform::Semaphore_Wait(Sema_RenderDone);
++        DuoWait3D += Platform::GetUSCount() - start;
++    }
+ }
+ 
+ void SoftRenderer3D::RenderFrame()
+@@ -1752,10 +1771,21 @@
+     bool texPalChanged = GPU.MakeVRAMFlat_TexPalCoherent(texPalDirty);
+ 
+     FrameIdentical = !(textureChanged || texPalChanged) && GPU3D.RenderFrameIdentical;
++    if (DuoSkipNext && !(GPU.CaptureCnt & (1u<<31)))
++    {
++        Stale |= !FrameIdentical;
++        FrameIdentical = true;
++    }
++    else
++    {
++        FrameIdentical &= !Stale;
++        Stale = false;
++    }
+ 
+     if (RenderThreadRunning.load(std::memory_order_relaxed))
+     {
+         // "Render thread, you're up! Get moving."
++        LinesDone.store(0, std::memory_order_relaxed);
+         Platform::Semaphore_Post(Sema_RenderStart);
+     }
+     else if (!FrameIdentical)
+@@ -1788,7 +1818,7 @@
+         RenderThreadRendering = true;
+         if (FrameIdentical)
+         { // If no rendering is needed, just say we're done.
+-            Platform::Semaphore_Post(Sema_ScanlineCount, 192);
++            LinesDone.store(192, std::memory_order_release);
+         }
+         else
+         {
+@@ -1817,9 +1847,13 @@
+     {
+         if (line < 192)
+             // We need a scanline, so let's wait for the render thread to finish it.
+-            // (both threads process scanlines from top-to-bottom,
+-            // so we don't need to wait for a specific row)
+-            Platform::Semaphore_Wait(Sema_ScanlineCount);
++            if (LinesDone.load(std::memory_order_acquire) <= line)
++            {
++                u64 start = Platform::GetUSCount();
++                for (int i = 0; LinesDone.load(std::memory_order_acquire) <= line; i++)
++                    if (i > 5000) Platform::Sleep(20);
++                DuoWait3D += Platform::GetUSCount() - start;
++            }
+     }
+ 
+     u32* rawline = &ColorBuffer[(line * ScanlineWidth) + FirstPixelOffset];
+diff --color -ru a/src/GPU3D_Soft.h b/src/GPU3D_Soft.h
+--- a/src/GPU3D_Soft.h	2026-12-28 19:43:00
++++ b/src/GPU3D_Soft.h	2026-12-28 19:43:00
+@@ -491,6 +491,8 @@
+     bool Enabled;
+ 
+     bool FrameIdentical;
++    bool Stale = false; // a changed frame was skipped, so the picture is out of date
++    std::atomic<int> LinesDone{192}; // progress of the render thread, instead of a semaphore per line
+ 
+     u32 ScrolledLine[256];
+ 
+diff --color -ru a/src/GPU_Soft.cpp b/src/GPU_Soft.cpp
+--- a/src/GPU_Soft.cpp	2026-12-28 19:43:00
++++ b/src/GPU_Soft.cpp	2026-12-28 19:43:00
+@@ -92,8 +92,14 @@
+ }
+ 
+ 
++// Duo sets DuoSkipDrawing for a frame it won't show, to catch up. Frames that games capture
++// for their own use are always drawn; DuoDrewFrame tells whether the frame is complete.
++bool DuoSkipDrawing = false, DuoDrewFrame = false;
++
+ void SoftRenderer::DrawScanline(u32 line)
+ {
++    if (DuoSkipDrawing && !GPU.CaptureEnable) return;
++    DuoDrewFrame = true;
+     u32 *dstA, *dstB;
+     u32 dstoffset = 256 * line;
+     if (GPU.ScreenSwap)
+@@ -159,6 +165,8 @@
+ 
+ void SoftRenderer::DrawSprites(u32 line)
+ {
++    // line 0 is prepared at the end of the frame before
++    if (DuoSkipDrawing && !GPU.CaptureEnable && line) return;
+     Rend2D_A->DrawSprites(line);
+     Rend2D_B->DrawSprites(line);
+ }
+diff --color -ru a/src/NDSCart.cpp b/src/NDSCart.cpp
+--- a/src/NDSCart.cpp	2026-12-28 19:43:00
++++ b/src/NDSCart.cpp	2026-12-28 19:43:00
+@@ -441,6 +441,16 @@
+             romparams.SaveMemType = 0; // no saveRAM for homebrew
+         else
+             romparams.SaveMemType = 2; // assume EEPROM 64k (TODO FIXME)
++
++        // Duo: fan-made games can have a code of their own. Go by the save that's already there, else by the title.
++        if (!homebrew)
++        {
++            const u32 sizes[] = {0, 512, 8192, 65536, 131072, 262144, 524288, 1048576};
++            bool known = false;
++            for (u32 i = 1; i < 8; i++)
++                if (args && args->SRAM && args->SRAMLength == sizes[i]) { romparams.SaveMemType = i; known = true; }
++            if (!known && !strncmp(gametitle, "POKEMON", 7)) romparams.SaveMemType = 6;
++        }
+     }
+ 
+     if (romparams.ROMSize != romlen)
